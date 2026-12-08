@@ -14,6 +14,7 @@ Including another URLconf
     1. Import the include() function: from django.urls import include, path
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
+from django.conf import settings
 from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import include, path
@@ -22,8 +23,12 @@ from inicio.autenticacion import LoginSeguroView
 
 
 def health(request):
-    """Chequeo de salud para la nube; no revela información interna."""
-    return JsonResponse({'status': 'ok'})
+    """Chequeo de salud de Render y del pipeline de CD.
+
+    Solo entrega el estado y el commit corto desplegado (el código ya es visible en el repositorio):
+    no revela versiones de software, rutas, variables ni datos de la base.
+    """
+    return JsonResponse({'status': 'ok', 'version': settings.VERSION_DESPLEGADA})
 
 urlpatterns = [
     path('health/', health),

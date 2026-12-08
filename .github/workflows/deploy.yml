@@ -1,7 +1,9 @@
-name: CD - Despliegue en Google Cloud Run
+name: CD - Despliegue en Render
 
-# Solo se ejecuta cuando un Pull Request ya aprobado y con el Security Gate en verde se fusiona en main.
-# (main está protegida: nadie puede hacer push directo, ver docs/CICD.md)
+# Solo se ejecuta cuando un Pull Request (aprobado y con el Security Gate en verde) se fusiona en main.
+# main está protegida: nadie puede hacer push directo (ver docs/CICD.md).
+# En Render el auto-deploy está desactivado (render.yaml: autoDeployTrigger: off),
+# así que este workflow es el ÚNICO camino para publicar cambios en producción.
 on:
   push:
     branches: [main]
@@ -9,71 +11,63 @@ on:
 
 permissions:
   contents: read
-  id-token: write   # necesario para la autenticación sin llaves (OIDC)
 
 concurrency:
   group: despliegue-produccion
   cancel-in-progress: false
 
-env:
-  REGION: southamerica-west1
-  SERVICIO: erp-rrhh
-
 jobs:
   desplegar:
-    name: Construir y desplegar
+    name: Desplegar en Render
     runs-on: ubuntu-latest
-    environment: produccion
+    timeout-minutes: 30
+    environment:
+      name: produccion
+      url: ${{ vars.RENDER_URL }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Autenticación en Google Cloud sin llaves (Workload Identity Federation)
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
-          service_account: ${{ secrets.GCP_DEPLOY_SA }}
-
-      - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Construir y subir la imagen a Artifact Registry
+      - name: Disparar el despliegue del commit fusionado (Deploy Hook de Render)
+        env:
+          # URL secreta del Deploy Hook: solo permite iniciar un despliegue de ESTE servicio.
+          # Se guarda como secreto del entorno "produccion" y GitHub la oculta en los registros.
+          DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |
-          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-          IMAGEN="${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/erp/${SERVICIO}:${GITHUB_SHA}"
-          docker build -t "$IMAGEN" .
-          docker push "$IMAGEN"
-          echo "IMAGEN=$IMAGEN" >> "$GITHUB_ENV"
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "::error::Falta el secreto RENDER_DEPLOY_HOOK_URL en el entorno produccion"; exit 1
+          fi
+          # ref = commit exacto que pasó el Security Gate
+          CODIGO=$(curl -sS -o respuesta.json -w '%{http_code}' -X POST "${DEPLOY_HOOK}&ref=${GITHUB_SHA}")
+          echo "Render respondió HTTP $CODIGO"
+          if [ "$CODIGO" != "200" ] && [ "$CODIGO" != "202" ]; then exit 1; fi
+          rm -f respuesta.json
 
-      - name: Desplegar en Cloud Run
-        id: deploy
-        uses: google-github-actions/deploy-cloudrun@v2
-        with:
-          service: ${{ env.SERVICIO }}
-          region: ${{ env.REGION }}
-          image: ${{ env.IMAGEN }}
-          env_vars: |
-            DJANGO_DEBUG=False
-            DJANGO_HTTPS=True
-            CACHE_EN_BD=True
-            DB_NAME=erp
-            DB_USER=erp_app
-            DB_HOST=/cloudsql/${{ secrets.GCP_PROJECT_ID }}:${{ env.REGION }}:erp-db
-            DJANGO_ALLOWED_HOSTS=.run.app
-            DJANGO_CSRF_TRUSTED_ORIGINS=https://*.run.app
-            ERP_CREAR_USUARIOS_INICIALES=True
-          secrets: |
-            DJANGO_SECRET_KEY=django-secret-key:latest
-            DATA_ENCRYPTION_KEY=data-encryption-key:latest
-            DB_PASSWORD=db-password:latest
-            DEMO_ADMIN_PASSWORD=demo-admin-password:latest
-            DEMO_RRHH_PASSWORD=demo-rrhh-password:latest
-          flags: >-
-            --add-cloudsql-instances=${{ secrets.GCP_PROJECT_ID }}:${{ env.REGION }}:erp-db
-            --service-account=erp-runtime@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
-            --allow-unauthenticated
-            --max-instances=2
-
-      - name: Verificar el despliegue (el cambio ya está en vivo)
+      - name: Esperar a que el nuevo commit esté en vivo
+        env:
+          URL: ${{ vars.RENDER_URL }}
         run: |
-          curl -fsS "${{ steps.deploy.outputs.url }}/health/"
-          echo
-          echo "URL pública: ${{ steps.deploy.outputs.url }}"
+          if [ -z "$URL" ]; then
+            echo "::error::Falta la variable RENDER_URL (ej.: https://erp-rrhh.onrender.com)"; exit 1
+          fi
+          ESPERADO="${GITHUB_SHA:0:7}"
+          for i in $(seq 1 60); do
+            VERSION=$(curl -fsS --max-time 20 "$URL/health/" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
+            echo "Intento $i: versión en vivo='${VERSION:-sin respuesta}', esperada='$ESPERADO'"
+            if [ "$VERSION" = "$ESPERADO" ]; then
+              echo "Despliegue exitoso: $URL (commit $ESPERADO)"
+              echo "### Despliegue exitoso en Render :rocket:" >> "$GITHUB_STEP_SUMMARY"
+              echo "- URL pública: $URL" >> "$GITHUB_STEP_SUMMARY"
+              echo "- Commit en vivo: \`$ESPERADO\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::El commit $ESPERADO no quedó en vivo en 20 minutos. Revisa Render > erp-rrhh > Events/Logs."
+          exit 1
+
+      - name: Prueba de humo de seguridad en producción
+        env:
+          URL: ${{ vars.RENDER_URL }}
+        run: |
+          # La respuesta trae HSTS y la API exige token
+          curl -sSI "$URL/" | grep -i '^strict-transport-security'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/v1/empleados/")" = "401"
+          echo "HSTS activo y la API rechaza peticiones sin token (401)."

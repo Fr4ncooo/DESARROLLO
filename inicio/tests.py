@@ -204,4 +204,4 @@ class ApiTests(TestCase):
         self.assertEqual(respuesta['Content-Type'], 'application/json')
 
     def test_health(self):
-        self.assertEqual(self.client.get('/health/').json(), {'status': 'ok'})
+        self.assertEqual(self.client.get('/health/').json(), {'status': 'ok', 'version': 'local'})

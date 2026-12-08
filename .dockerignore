@@ -9,3 +9,4 @@ __pycache__
 staticfiles
 docs
 .zap
+render.yaml
