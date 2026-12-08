@@ -1,0 +1,9 @@
+asgiref==3.12.1
+Django==6.1.1
+sqlparse==0.6.0
+tzdata==2026.3
+python-dotenv==1.2.2
+cryptography>=44.0.0
+gunicorn>=23.0.0
+whitenoise>=6.8.0
+psycopg[binary]>=3.2.0

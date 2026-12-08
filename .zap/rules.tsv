@@ -1,0 +1,14 @@
+# Reglas del Security Gate (DAST con OWASP ZAP). Columnas separadas por tabulación: ID, accion, nombre.
+# Alertas informativas: no son vulnerabilidades (verificado en el informe ZAP de la EVS3)
+10109	IGNORE	(Modern Web Application)
+10111	IGNORE	(Authentication Request Identified)
+10112	IGNORE	(Session Management Response Identified)
+10031	IGNORE	(User Controllable HTML Element Attribute)
+# Solo aplica a respuestas HTTPS; el pipeline prueba por HTTP local y la nube sirve solo HTTPS
+10011	IGNORE	(Cookie Without Secure Flag)
+# Alertas que bloquean la integracion a main
+10038	FAIL	(Content Security Policy Header Not Set)
+10010	FAIL	(Cookie No HttpOnly Flag)
+10021	FAIL	(X-Content-Type-Options Header Missing)
+10036	FAIL	(Server Leaks Version Information via Server header)
+40009	FAIL	(Server Side Include)
