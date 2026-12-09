@@ -4,6 +4,8 @@
 10111	IGNORE	(Authentication Request Identified)
 10112	IGNORE	(Session Management Response Identified)
 10031	IGNORE	(User Controllable HTML Element Attribute)
+# Las páginas con datos de RR.HH. llevan Cache-Control: no-store a propósito (no deben quedar en caché)
+10049	IGNORE	(Non-Storable Content)
 # Solo aplica a respuestas HTTPS; el pipeline prueba por HTTP local y la nube sirve solo HTTPS
 10011	IGNORE	(Cookie Without Secure Flag)
 # Alertas que bloquean la integracion a main
@@ -12,3 +14,5 @@
 10021	FAIL	(X-Content-Type-Options Header Missing)
 10036	FAIL	(Server Leaks Version Information via Server header)
 40009	FAIL	(Server Side Include)
+10098	FAIL	(Cross-Domain Misconfiguration)
+90004	FAIL	(Cross-Origin-Embedder-Policy Header Missing or Invalid)

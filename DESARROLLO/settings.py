@@ -155,6 +155,15 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 WHITENOISE_USE_FINDERS = True
 
 
+def _estaticos_sin_cors(headers, path, url):
+    # WhiteNoise agrega "Access-Control-Allow-Origin: *" a los estáticos; no se necesita CORS
+    # porque solo los usa este mismo sitio (alerta ZAP 10098 Cross-Domain Misconfiguration).
+    del headers['Access-Control-Allow-Origin']
+
+
+WHITENOISE_ADD_HEADERS_FUNCTION = _estaticos_sin_cors
+
+
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
