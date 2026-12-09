@@ -9,5 +9,6 @@ urlpatterns = [
     path('empleados/', api.empleados),
     path('empleados/<int:pk>/', api.empleado_detalle),
     path('licencias/', api.licencia_estado),
+    path('vacaciones/', api.vacaciones),
     re_path(r'^.*$', api.no_encontrado),
 ]
