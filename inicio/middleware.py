@@ -22,6 +22,8 @@ class CabecerasSeguridadMiddleware:
         response.headers['Content-Security-Policy'] = CSP_ADMIN if es_admin else CSP
         response.headers['Permissions-Policy'] = PERMISSIONS_POLICY
         response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+        # Solo se cargan recursos propios: aísla la página de recursos de otros orígenes
+        response.headers['Cross-Origin-Embedder-Policy'] = 'require-corp'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         # Cabecera genérica: evita revelar el servidor y su versión
         response.headers['Server'] = 'ERP'

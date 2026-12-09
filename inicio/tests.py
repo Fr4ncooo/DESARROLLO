@@ -203,5 +203,11 @@ class ApiTests(TestCase):
         self.assertEqual(respuesta.status_code, 404)
         self.assertEqual(respuesta['Content-Type'], 'application/json')
 
+    def test_estaticos_sin_cors_abierto_y_con_coep(self):
+        estatico = self.client.get('/static/css/styles.css')
+        self.assertEqual(estatico.status_code, 200)
+        self.assertNotIn('Access-Control-Allow-Origin', estatico.headers)
+        self.assertEqual(self.client.get('/accounts/login/')['Cross-Origin-Embedder-Policy'], 'require-corp')
+
     def test_health(self):
-        self.assertEqual(self.client.get('/health/').json(), {'status': 'ok'})
+        self.assertEqual(self.client.get('/health/').json(), {'status': 'ok', 'version': 'local'})

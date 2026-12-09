@@ -1,0 +1,51 @@
+# Blueprint de Render (infraestructura como código) para el módulo RR.HH. del ERP.
+# Render lo lee al crear el Blueprint (Dashboard > New > Blueprint) y crea:
+#   - un Web Service Docker (HTTPS administrado por Render)
+#   - una base de datos PostgreSQL administrada, sin acceso desde Internet
+# Este archivo NO contiene ningún secreto: los valores sensibles se generan en Render
+# (generateValue) o se ingresan a mano en el Dashboard (sync: false).
+
+databases:
+  - name: erp-db
+    plan: free
+    region: oregon
+    databaseName: erp
+    user: erp_app                 # usuario propio de la aplicación (no el superusuario postgres)
+    postgresMajorVersion: "16"
+    ipAllowList: []               # lista vacía = solo conexiones internas de Render; nadie desde Internet
+
+services:
+  - type: web
+    name: erp-rrhh
+    runtime: docker
+    plan: free
+    region: oregon                # misma región que la BD: la conexión viaja por la red privada
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/
+    # El despliegue NO ocurre con cada push: lo dispara GitHub Actions (deploy.yml)
+    # solo después de que el Pull Request pasó el Security Gate y se fusionó en main.
+    autoDeployTrigger: "off"
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_HTTPS
+        value: "True"
+      - key: CACHE_EN_BD
+        value: "True"
+      - key: ERP_CREAR_USUARIOS_INICIALES
+        value: "True"
+      # Cadena de conexión interna; Render la arma con el usuario y la contraseña de la BD
+      - key: DATABASE_URL
+        fromDatabase:
+          name: erp-db
+          property: connectionString
+      # Clave de Django aleatoria generada por Render (256 bits); nunca pasa por GitHub
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      # Se ingresan a mano en el Dashboard al crear el Blueprint (ver docs/CICD.md)
+      - key: DATA_ENCRYPTION_KEY
+        sync: false
+      - key: DEMO_ADMIN_PASSWORD
+        sync: false
+      - key: DEMO_RRHH_PASSWORD
+        sync: false

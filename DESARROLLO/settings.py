@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 import os
 from pathlib import Path
 
+import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -27,11 +29,20 @@ load_dotenv(BASE_DIR / '.env')
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
+if not SECRET_KEY:
+    # Falla al iniciar en vez de arrancar con una clave vacía o por defecto
+    raise ImproperlyConfigured('Falta la variable de entorno DJANGO_SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False') == 'True'
 
-ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+ALLOWED_HOSTS = [h for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h]
+
+# Render publica el dominio del servicio (ej.: erp-rrhh.onrender.com) en esta variable.
+# Se acepta solo ese dominio exacto, no todo *.onrender.com.
+RENDER_EXTERNAL_HOSTNAME = os.environ.get('RENDER_EXTERNAL_HOSTNAME', '')
+if RENDER_EXTERNAL_HOSTNAME:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
 
 # Application definition
@@ -81,21 +92,20 @@ WSGI_APPLICATION = 'DESARROLLO.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-if os.environ.get('DB_NAME'):
-    # Producción: PostgreSQL (Cloud SQL). Credenciales solo por variables de entorno / Secret Manager.
+if os.environ.get('DATABASE_URL'):
+    # Producción: PostgreSQL administrado de Render. La cadena de conexión (usuario y contraseña
+    # incluidos) la inyecta Render como variable de entorno; nunca está escrita en el código.
+    # Render entrega la URL interna (red privada); DB_SSL_REQUIRE=True obliga TLS si se usa la externa.
     DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.postgresql',
-            'NAME': os.environ['DB_NAME'],
-            'USER': os.environ['DB_USER'],
-            'PASSWORD': os.environ['DB_PASSWORD'],
-            'HOST': os.environ['DB_HOST'],   # en Cloud Run: /cloudsql/PROYECTO:REGION:INSTANCIA
-            'PORT': os.environ.get('DB_PORT', ''),
-            'CONN_MAX_AGE': 60,
-        }
+        'default': dj_database_url.parse(
+            os.environ['DATABASE_URL'],
+            conn_max_age=60,
+            conn_health_checks=True,
+            ssl_require=os.environ.get('DB_SSL_REQUIRE', 'False') == 'True',
+        )
     }
 else:
-    # Desarrollo local y pipeline de CI: SQLite aislada, nunca toca la base de producción.
+    # Desarrollo local: SQLite aislada, nunca toca la base de producción.
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
@@ -145,12 +155,23 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 WHITENOISE_USE_FINDERS = True
 
 
+def _estaticos_sin_cors(headers, path, url):
+    # WhiteNoise agrega "Access-Control-Allow-Origin: *" a los estáticos; no se necesita CORS
+    # porque solo los usa este mismo sitio (alerta ZAP 10098 Cross-Domain Misconfiguration).
+    del headers['Access-Control-Allow-Origin']
+
+
+WHITENOISE_ADD_HEADERS_FUNCTION = _estaticos_sin_cors
+
+
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+# El módulo no envía correos; en producción no se imprime nada en los registros.
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': ('django.core.mail.backends.console.EmailBackend' if DEBUG
+                    else 'django.core.mail.backends.dummy.EmailBackend'),
     },
 }
 
@@ -205,14 +226,16 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
-# Sprint 3: nube (Cloud Run + Cloud SQL), API REST y CI/CD (EVS4)
+# Sprint 3: nube (Render Web Service + Render PostgreSQL), API REST y CI/CD (EVS4)
 # ---------------------------------------------------------------------------
 
-# Orígenes confiables para CSRF detrás del balanceador de la nube (ej.: https://*.run.app)
+# Orígenes confiables para CSRF detrás del proxy de Render (solo el dominio propio del servicio)
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',') if o]
+if RENDER_EXTERNAL_HOSTNAME:
+    CSRF_TRUSTED_ORIGINS.append(f'https://{RENDER_EXTERNAL_HOSTNAME}')
 
 if USAR_HTTPS:
-    # Cloud Run termina TLS y reenvía el esquema original en esta cabecera
+    # Render termina TLS en su proxy y reenvía el esquema original en esta cabecera
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SECURE_REDIRECT_EXEMPT = [r'^health/$']
 
@@ -226,10 +249,19 @@ if os.environ.get('CACHE_EN_BD', 'False') == 'True':
         }
     }
 
-# Registros a la salida estándar (Cloud Logging). No se registran contraseñas ni tokens.
+# Registros a la salida estándar (pestaña Logs de Render). No se registran contraseñas ni tokens.
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
     'handlers': {'consola': {'class': 'logging.StreamHandler'}},
     'root': {'handlers': ['consola'], 'level': 'INFO'},
 }
+
+# SECURE_HSTS_PRELOAD no se activa: el dominio *.onrender.com pertenece a Render y no puede
+# inscribirse en la lista de precarga de los navegadores. HSTS sí está activo (1 año).
+# mail.E001: el módulo no envía correos (no hay servidor SMTP contratado); el backend "dummy"
+# descarta los mensajes para que ningún dato quede impreso en los registros de producción.
+SILENCED_SYSTEM_CHECKS = ['security.W021', 'mail.E001']
+
+# Versión desplegada (la publica /health/ para que el pipeline confirme que el cambio está en vivo).
+VERSION_DESPLEGADA = os.environ.get('RENDER_GIT_COMMIT', 'local')[:7]

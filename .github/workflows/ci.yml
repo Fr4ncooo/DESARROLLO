@@ -1,7 +1,8 @@
 name: CI - Pruebas y Security Gate
 
 # Se ejecuta al abrir o actualizar un Pull Request hacia main.
-# Estos dos jobs son "checks obligatorios" en la protección de la rama main.
+# Los dos jobs son "checks obligatorios" en la protección de la rama main:
+# si alguno falla, GitHub bloquea el botón de Merge.
 on:
   pull_request:
     branches: [main]
@@ -9,10 +10,29 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pruebas:
     name: Pruebas automáticas
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # PostgreSQL desechable, del mismo motor que producción. Vive solo dentro del runner,
+    # no se publica a Internet y se destruye al terminar. La CI no conoce la base de Render.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: erp_ci
+          POSTGRES_HOST_AUTH_METHOD: trust   # sin contraseña: base efímera y local al runner
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/erp_ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,16 +42,25 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Variables efímeras de prueba (se generan en cada ejecución; no son secretos del repositorio)
         run: |
-          echo "DJANGO_SECRET_KEY=$(python -c 'import secrets;print(secrets.token_urlsafe(50))')" >> "$GITHUB_ENV"
-          echo "DATA_ENCRYPTION_KEY=$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')" >> "$GITHUB_ENV"
-      - name: Verificación de configuración
-        run: python manage.py check
-      - name: Pruebas (usan SQLite temporal, nunca la base de producción)
-        run: python manage.py test
+          SK=$(python -c 'import secrets;print(secrets.token_urlsafe(50))')
+          EK=$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')
+          echo "::add-mask::$SK"; echo "::add-mask::$EK"
+          echo "DJANGO_SECRET_KEY=$SK" >> "$GITHUB_ENV"
+          echo "DATA_ENCRYPTION_KEY=$EK" >> "$GITHUB_ENV"
+      - name: Migraciones al día (ningún cambio de modelo sin su migración)
+        run: python manage.py makemigrations --check --dry-run
+      - name: Checklist de despliegue seguro de Django (configuración de producción)
+        env:
+          DJANGO_DEBUG: 'False'
+          DJANGO_HTTPS: 'True'
+        run: python manage.py check --deploy --fail-level WARNING
+      - name: Pruebas (PostgreSQL efímera del runner, nunca la base de producción)
+        run: python manage.py test --verbosity 2
 
   dast:
     name: Security Gate - DAST (OWASP ZAP)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,11 +70,14 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Variables efímeras de prueba
         run: |
-          echo "DJANGO_SECRET_KEY=$(python -c 'import secrets;print(secrets.token_urlsafe(50))')" >> "$GITHUB_ENV"
-          echo "DATA_ENCRYPTION_KEY=$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')" >> "$GITHUB_ENV"
+          SK=$(python -c 'import secrets;print(secrets.token_urlsafe(50))')
+          EK=$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')
+          echo "::add-mask::$SK"; echo "::add-mask::$EK"
+          echo "DJANGO_SECRET_KEY=$SK" >> "$GITHUB_ENV"
+          echo "DATA_ENCRYPTION_KEY=$EK" >> "$GITHUB_ENV"
           echo "DJANGO_DEBUG=False" >> "$GITHUB_ENV"
           echo "DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1" >> "$GITHUB_ENV"
-      - name: Poner en marcha la aplicación en el runner (SQLite aislada)
+      - name: Poner en marcha la aplicación en el runner (SQLite aislada, DEBUG desactivado)
         run: |
           python manage.py migrate --noinput
           nohup python manage.py runserver 0.0.0.0:8000 --noreload > servidor.log 2>&1 &
