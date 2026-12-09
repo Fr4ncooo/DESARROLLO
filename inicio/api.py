@@ -26,7 +26,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
-from .models import Empleado, Licencia, TokenAPI
+from .models import Empleado, Licencia, TokenAPI, Vacacion
 from .utilidades import enmascarar_rut
 
 TOKEN_MINUTOS = 30
@@ -80,7 +80,12 @@ def requiere_token(vista):
     return envoltura
 
 
+# Las vistas de solo lectura se eximen del CSRF de Django: la API se autentica con el token de la
+# cabecera Authorization (nunca con cookies), así que no existe riesgo de CSRF. Con esto un método
+# no permitido responde 405 en vez del rechazo CSRF (403) en HTML.
+
 # ---- Raíz e inventario ----
+@csrf_exempt
 @require_http_methods(['GET'])
 def raiz(request):
     return _json({
@@ -92,6 +97,7 @@ def raiz(request):
             'GET /api/v1/empleados/',
             'GET /api/v1/empleados/{id}/',
             'GET /api/v1/licencias/?folio=LM-12345',
+            'GET /api/v1/vacaciones/?empleado={id}&estado=Pendiente|Aprobada|Rechazada',
         ],
     })
 
@@ -152,6 +158,7 @@ def _empleado_publico(empleado, es_admin):
     }
 
 
+@csrf_exempt
 @require_http_methods(['GET'])
 @requiere_token
 def empleados(request):
@@ -175,6 +182,7 @@ def empleados(request):
     })
 
 
+@csrf_exempt
 @require_http_methods(['GET'])
 @requiere_token
 def empleado_detalle(request, pk):
@@ -184,6 +192,7 @@ def empleado_detalle(request, pk):
     return _json(_empleado_publico(empleado, request.user.is_staff))
 
 
+@csrf_exempt
 @require_http_methods(['GET'])
 @requiere_token
 def licencia_estado(request):
@@ -201,5 +210,47 @@ def licencia_estado(request):
     })
 
 
+ESTADOS_VACACION = {codigo for codigo, _ in Vacacion.ESTADOS}
+
+
+@csrf_exempt
+@require_http_methods(['GET'])
+@requiere_token
+def vacaciones(request):
+    """Estado de las solicitudes de vacaciones (Sprint 3).
+
+    Filtros opcionales: empleado (id numérico) y estado. Paginado como /empleados/.
+    No entrega el motivo (texto libre que puede contener datos personales) ni quién la registró.
+    """
+    try:
+        limite = int(request.GET.get('limite', 20))
+        pagina = int(request.GET.get('pagina', 1))
+        empleado = request.GET.get('empleado')
+        empleado = int(empleado) if empleado is not None else None
+    except ValueError:
+        return _error(400, 'Los parámetros empleado, limite y pagina deben ser números')
+    if not (1 <= limite <= MAX_POR_PAGINA) or pagina < 1 or (empleado is not None and empleado < 1):
+        return _error(400, f'limite debe estar entre 1 y {MAX_POR_PAGINA}; pagina y empleado deben ser 1 o mayor')
+    estado = request.GET.get('estado')
+    if estado is not None and estado not in ESTADOS_VACACION:
+        return _error(400, 'estado debe ser Pendiente, Aprobada o Rechazada')
+
+    consulta = Vacacion.objects.all()
+    if empleado is not None:
+        consulta = consulta.filter(empleado_id=empleado)
+    if estado is not None:
+        consulta = consulta.filter(estado=estado)
+    total = consulta.count()
+    desde = (pagina - 1) * limite
+    return _json({
+        'total': total, 'pagina': pagina, 'limite': limite,
+        'resultados': [{
+            'id': v.pk, 'empleado_id': v.empleado_id, 'desde': v.desde.isoformat(),
+            'hasta': v.hasta.isoformat(), 'dias_habiles': v.dias_habiles, 'estado': v.estado,
+        } for v in consulta[desde:desde + limite]],
+    })
+
+
+@csrf_exempt
 def no_encontrado(request, *args, **kwargs):
     return _error(404, 'No encontrado')

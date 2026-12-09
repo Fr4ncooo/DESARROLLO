@@ -14,7 +14,7 @@ from django.urls import reverse
 os.environ.setdefault('DATA_ENCRYPTION_KEY', Fernet.generate_key().decode())
 
 from . import utilidades as u  # noqa: E402
-from .models import Empleado, Licencia, TokenAPI  # noqa: E402
+from .models import Empleado, Licencia, TokenAPI, Vacacion  # noqa: E402
 
 
 class UtilidadesTests(SimpleTestCase):
@@ -211,3 +211,53 @@ class ApiTests(TestCase):
 
     def test_health(self):
         self.assertEqual(self.client.get('/health/').json(), {'status': 'ok', 'version': 'local'})
+
+
+class ApiVacacionesTests(TestCase):
+    """Sprint 3 - nuevo endpoint GET /api/v1/vacaciones/."""
+
+    def setUp(self):
+        cache.clear()
+        self.rrhh = User.objects.create_user('rrhh_vac', password='clave-rrhh-1234')
+        self.emp = Empleado.objects.create(
+            rut='12345678-5', nombre='Ana Rojas', cargo='Analista', centro_costo='Operaciones',
+            sueldo_base=850000, fecha_ingreso=date(2021, 3, 1))
+        self.otro = Empleado.objects.create(
+            rut='9876543-3', nombre='Luis Perez', cargo='Guardia', centro_costo='Seguridad',
+            sueldo_base=620000, fecha_ingreso=date(2019, 8, 15))
+        Vacacion.objects.create(empleado=self.emp, desde=date(2026, 1, 5), hasta=date(2026, 1, 9),
+                                motivo='Viaje familiar', estado='Aprobada', registrado_por=self.rrhh)
+        Vacacion.objects.create(empleado=self.otro, desde=date(2026, 2, 2), hasta=date(2026, 2, 6),
+                                registrado_por=self.rrhh)
+        respuesta = self.client.post('/api/v1/auth/token/', content_type='application/json',
+                                     data=json.dumps({'username': 'rrhh_vac', 'password': 'clave-rrhh-1234'}))
+        self.token = respuesta.json()['access_token']
+
+    def _get(self, ruta):
+        return self.client.get(ruta, HTTP_AUTHORIZATION=f'Bearer {self.token}')
+
+    def test_sin_token_responde_401(self):
+        self.assertEqual(self.client.get('/api/v1/vacaciones/').status_code, 401)
+
+    def test_lista_sin_motivo_ni_registrador(self):
+        datos = self._get('/api/v1/vacaciones/').json()
+        self.assertEqual(datos['total'], 2)
+        for item in datos['resultados']:
+            self.assertEqual(set(item), {'id', 'empleado_id', 'desde', 'hasta', 'dias_habiles', 'estado'})
+        self.assertNotIn('Viaje familiar', json.dumps(datos))
+
+    def test_filtros_por_empleado_y_estado(self):
+        datos = self._get(f'/api/v1/vacaciones/?empleado={self.emp.pk}').json()
+        self.assertEqual([v['empleado_id'] for v in datos['resultados']], [self.emp.pk])
+        self.assertEqual(datos['resultados'][0]['dias_habiles'], 5)
+        datos = self._get('/api/v1/vacaciones/?estado=Pendiente').json()
+        self.assertEqual([v['empleado_id'] for v in datos['resultados']], [self.otro.pk])
+
+    def test_parametros_invalidos_responden_400(self):
+        for consulta in ['empleado=abc', 'empleado=0', 'estado=Borrada', 'limite=500', "estado=' OR 1=1--"]:
+            self.assertEqual(self._get(f'/api/v1/vacaciones/?{consulta}').status_code, 400, consulta)
+
+    def test_metodo_no_permitido_responde_405(self):
+        respuesta = self.client.delete('/api/v1/vacaciones/', HTTP_AUTHORIZATION=f'Bearer {self.token}')
+        self.assertEqual(respuesta.status_code, 405)
+        self.assertEqual(self.client.delete('/api/v1/').status_code, 405)

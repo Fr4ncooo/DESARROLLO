@@ -3,7 +3,9 @@ import os
 from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 
-from inicio.models import Empleado
+from datetime import date
+
+from inicio.models import Empleado, Vacacion
 
 
 def digito_verificador(numero):
@@ -50,3 +52,17 @@ class Command(BaseCommand):
                               sueldo_base=sueldo, fecha_ingreso=ingreso, afp=afp, salud=salud),
             )
         self.stdout.write('Empleados de prueba cargados.')
+
+        registrador = User.objects.filter(username='rrhh').first()
+        if registrador is None:
+            return
+        for indice, (estado, desde, hasta) in enumerate([
+            ('Aprobada', date(2026, 1, 5), date(2026, 1, 9)),
+            ('Pendiente', date(2026, 12, 21), date(2026, 12, 24)),
+        ]):
+            empleado = Empleado.objects.order_by('pk')[indice:indice + 1].first()
+            if empleado:
+                Vacacion.objects.get_or_create(
+                    empleado=empleado, desde=desde,
+                    defaults=dict(hasta=hasta, estado=estado, registrado_por=registrador))
+        self.stdout.write('Vacaciones de prueba cargadas.')
